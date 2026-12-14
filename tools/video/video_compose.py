@@ -34,6 +34,7 @@ import contextlib
 import json
 import hashlib
 import logging
+import os
 import secrets
 import shutil
 import subprocess
@@ -192,7 +193,7 @@ class VideoCompose(BaseTool):
                     "two_pass_encode": {"type": "boolean", "default": False},
                 },
             },
-            "codec": {"type": "string", "default": "libx264"},
+            "codec": {"type": "string", "default": "libopenh264" if os.name == "nt" else "libx264"},
             "crf": {"type": "integer", "default": 23},
             "preset": {"type": "string", "default": "medium"},
             "remotion_timeout_ms": {
@@ -212,6 +213,10 @@ class VideoCompose(BaseTool):
                     "Use when running on machines without bundled Chromium or "
                     "when a pinned enterprise browser binary is required."
                 ),
+            },
+            "omit_audio": {
+                "type": "boolean",
+                "description": "Mute the templated Remotion export and omit the audio stream."
             },
             "remotion_concurrency": {
                 "type": "integer",
@@ -250,7 +255,7 @@ class VideoCompose(BaseTool):
     idempotency_key_fields = [
         "operation", "input_path", "edit_decisions", "composition_data",
         "asset_manifest", "audio_path", "subtitle_path", "subtitle_style",
-        "overlays", "codec", "crf", "preset", "profile", "output_profile",
+        "overlays", "codec", "crf", "preset", "profile", "output_profile", "omit_audio",
         "options", "proposal_packet", "script_path", "script_text",
         "narration_transcript_path", "playbook", "playbook_name", "scene_plan",
         "quality", "fps", "workspace_path", "public_dir", "strict",
@@ -481,7 +486,7 @@ class VideoCompose(BaseTool):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         audio_path = inputs.get("audio_path")
         subtitle_path = inputs.get("subtitle_path")
-        codec = inputs.get("codec", "libx264")
+        codec = inputs.get("codec", "libopenh264" if os.name == "nt" else "libx264")
         crf = inputs.get("crf", 23)
         preset = inputs.get("preset", "medium")
         profile_name = inputs.get("profile")
@@ -850,6 +855,10 @@ class VideoCompose(BaseTool):
                     scene["fadeInFrames"] = 0
                 if str(cut.get("transition_out") or "").lower() in hard_transitions:
                     scene["fadeOutFrames"] = 0
+                if cut.get("preserve_source_look") is True:
+                    scene["preserveSourceLook"] = True
+                if cut.get("source_fps") is not None:
+                    scene["fps"] = cut["source_fps"]
 
             scenes.append(scene)
             timeline_cursor += duration
@@ -1150,7 +1159,7 @@ class VideoCompose(BaseTool):
             "final_review_status": final_review.get("status"),
         }
 
-        if final_review.get("status") == "fail":
+        if final_review.get("status") != "pass":
             return ToolResult(
                 success=False,
                 error=(
@@ -1430,44 +1439,8 @@ class VideoCompose(BaseTool):
         return theme if theme else None
 
     def _needs_remotion(self, cuts: list[dict]) -> bool:
-        """Determine whether Remotion should handle this composition.
-
-        Remotion is the DEFAULT composition engine when available.  It handles
-        video clips (via <OffthreadVideo>), still images, animated scene types,
-        component types, transitions, and mixed content — all in a single
-        React-based render pass.
-
-        Returns False (i.e. use FFmpeg) only when Remotion is not
-        available. For `operation="render"` the governance default is
-        Remotion-first: the renderer family was chosen earlier, and the
-        tool should preserve that decision instead of silently
-        downgrading to FFmpeg.
-
-        This "Remotion-first" policy means mixed content (video clips +
-        animated stills + text cards) is always composed in Remotion, which
-        can embed <OffthreadVideo> alongside React components natively.
-        """
-        # If Remotion isn't installed, fall back to FFmpeg
-        if not self._remotion_available():
-            return False
-
-        # Any rich content → Remotion (fast path, catches the obvious cases)
-        for cut in cuts:
-            source = cut.get("source", "")
-            if source and Path(source).suffix.lower() in self._IMAGE_EXTENSIONS:
-                return True
-            if cut.get("type") in self._REMOTION_SCENE_TYPES:
-                return True
-            if cut.get("animation") or cut.get("transition_in") or cut.get("transition_out"):
-                return True
-            transform = cut.get("transform", {})
-            if transform and transform.get("animation"):
-                return True
-
-        # Even for pure-video cuts, default to Remotion — it handles video
-        # clips natively via <OffthreadVideo> and gives us transitions,
-        # overlays, and profile scaling for free.
-        return True
+        """Check availability for the explicitly selected Remotion route."""
+        return self._remotion_available()
 
     def _pre_compose_validation(
         self,
@@ -1599,6 +1572,17 @@ class VideoCompose(BaseTool):
         # accidentally force the Remotion atelier path when HyperFrames or
         # FFmpeg was approved.
         render_runtime = (edit_decisions.get("render_runtime") or "").strip().lower()
+        proposal_packet = inputs.get("proposal_packet")
+        proposal_runtime = ((proposal_packet or {}).get("production_plan") or {}).get("render_runtime")
+        if "proposal_packet" in inputs and proposal_runtime is None:
+            return ToolResult(success=False, error=(
+                "proposal_packet.production_plan.render_runtime is required when a proposal packet is supplied."
+            ))
+        if proposal_runtime is not None and str(proposal_runtime).strip().lower() != render_runtime:
+            return ToolResult(success=False, error=(
+                "render_runtime differs from the approved proposal packet; stop before rendering "
+                "and resolve the change through the proposal decision log and approval gate."
+            ))
 
         if not render_runtime:
             return ToolResult(
@@ -1612,6 +1596,9 @@ class VideoCompose(BaseTool):
                     "explicit runtime choice — do NOT default this field."
                 ),
             )
+
+        if inputs.get("omit_audio") and (render_runtime != "remotion" or inputs.get("audio_path")):
+            return ToolResult(success=False, error="omit_audio requires Remotion and cannot be combined with audio_path")
 
         if render_runtime not in {"remotion", "hyperframes", "ffmpeg"}:
             return ToolResult(
@@ -1636,6 +1623,8 @@ class VideoCompose(BaseTool):
             or edit_decisions.get("renderer_family") == "bespoke"
         )
         if render_runtime == "remotion" and remotion_atelier_requested:
+            if inputs.get("omit_audio"):
+                return ToolResult(success=False, error="omit_audio is not supported in Remotion atelier mode")
             return self._render_via_atelier(inputs, edit_decisions)
 
         # HyperFrames is HTML-first and therefore atelier by default for hero
@@ -1720,6 +1709,8 @@ class VideoCompose(BaseTool):
             }
             if profile:
                 remotion_inputs["profile"] = profile
+            if inputs.get("omit_audio"):
+                remotion_inputs["omit_audio"] = True
             # Forward the creator-facing render timeout through the high-level
             # render path (execute(operation="render") -> _render), otherwise it
             # would only take effect on a direct _remotion_render() call.
@@ -1756,27 +1747,10 @@ class VideoCompose(BaseTool):
                     return mux_result
                 render_result.data["has_mixed_audio"] = True
         else:
-            # --- FFmpeg fallback: only when Remotion is unavailable ---
-            options = inputs.get("options", {})
-            subtitle_burn = options.get("subtitle_burn", True)
-
-            # Resolve subtitle_path from edit_decisions if not provided
-            subtitle_path = inputs.get("subtitle_path")
-            if subtitle_burn and not subtitle_path:
-                ed_subs = edit_decisions.get("subtitles", {})
-                if ed_subs.get("enabled") and ed_subs.get("source"):
-                    subtitle_path = ed_subs["source"]
-
-            # Build compose inputs
-            compose_inputs = dict(inputs)
-            compose_inputs["edit_decisions"] = dict(edit_decisions, cuts=resolved_cuts)
-            compose_inputs["output_path"] = str(output_path)
-            if subtitle_path:
-                compose_inputs["subtitle_path"] = subtitle_path
-            if profile:
-                compose_inputs["profile"] = profile
-
-            render_result = self._compose(compose_inputs)
+            return ToolResult(
+                success=False,
+                error="The approved Remotion runtime is unavailable; no fallback was attempted.",
+            )
 
         # --- Post-render: mandatory final self-review ---
         if render_result.success and output_path.exists():
@@ -1790,6 +1764,30 @@ class VideoCompose(BaseTool):
                 ),
             )
 
+            # Enforce explicit output settings against the file that was rendered.
+            target = (edit_decisions.get("metadata") or {}).get("compose_target")
+            technical = final_review["checks"]["technical_probe"]
+            mismatches = []
+            if self._get_composition_id(edit_decisions.get("renderer_family", "")) == "CinematicRenderer" and target:
+                dimensions = f"{target['width']}x{target['height']}"
+                if technical.get("resolution") != dimensions:
+                    mismatches.append(f"Requested resolution {dimensions} was not produced")
+                if "fps" in target and technical.get("fps") != target["fps"]:
+                    mismatches.append(f"Requested {target['fps']} fps was not produced")
+            if inputs.get("omit_audio"):
+                if technical.get("has_audio") is True:
+                    mismatches.append("Unexpected audio stream in intentionally muted output")
+                elif technical.get("has_audio") is False:
+                    for issues in (technical["issues"], final_review["issues_found"]):
+                        if "No audio stream in output" in issues:
+                            issues.remove("No audio stream in output")
+            if mismatches:
+                technical["issues"].extend(mismatches)
+                final_review["issues_found"].extend(mismatches)
+                if final_review["status"] == "pass":
+                    final_review["status"] = "revise"
+                    final_review["recommended_action"] = "re_render"
+
             # Attach final_review to the ToolResult data so the compose-director
             # skill can include it in the checkpoint alongside the render_report.
             if render_result.data is None:
@@ -1797,8 +1795,8 @@ class VideoCompose(BaseTool):
             render_result.data["final_review"] = final_review
             render_result.data["final_review_status"] = final_review["status"]
 
-            # If the self-review says fail, downgrade the ToolResult
-            if final_review["status"] == "fail":
+            # A renderer result is not complete until the final review passes.
+            if final_review["status"] != "pass":
                 return ToolResult(
                     success=False,
                     error=(
@@ -1930,7 +1928,7 @@ class VideoCompose(BaseTool):
                 render_result.data = {}
             render_result.data["final_review"] = final_review
             render_result.data["final_review_status"] = final_review["status"]
-            if final_review["status"] == "fail":
+            if final_review["status"] != "pass":
                 return ToolResult(
                     success=False,
                     error=(
@@ -1990,7 +1988,7 @@ class VideoCompose(BaseTool):
                 render_result.data = {}
             render_result.data["final_review"] = final_review
             render_result.data["final_review_status"] = final_review["status"]
-            if final_review["status"] == "fail":
+            if final_review["status"] != "pass":
                 return ToolResult(
                     success=False,
                     error=(
@@ -2040,6 +2038,9 @@ class VideoCompose(BaseTool):
 
         # Deep-copy props so we don't mutate the original
         props = json.loads(json.dumps(composition_data))
+        if inputs.get("omit_audio"):
+            props.pop("soundtrack", None)
+            props.pop("music", None)
 
         # Build a custom themeConfig from the playbook's actual colors.
         # This ensures every video gets a unique visual identity derived
@@ -2067,6 +2068,15 @@ class VideoCompose(BaseTool):
             props["captionProps"] = composition_data["subtitles"]["caption_props"]
 
         if composition_id == "CinematicRenderer":
+            target = (props.get("metadata") or {}).get("compose_target")
+            if target is not None:
+                if (not isinstance(target, dict) or any(type(target.get(k)) is not int
+                        or target[k] < 2 or target[k] % 2 for k in ("width", "height"))
+                        or ("fps" in target and (type(target["fps"]) is not int or target["fps"] < 1))):
+                    return ToolResult(success=False, error="compose_target requires positive even width/height and optional positive integer fps")
+                if inputs.get("profile"):
+                    return ToolResult(success=False, error="compose_target and profile cannot both set Remotion dimensions")
+                props["composeTarget"] = {key: target[key] for key in ("width", "height", "fps") if key in target}
             if not props.get("scenes") and props.get("cuts"):
                 props["scenes"] = self._cuts_to_cinematic_scenes(props["cuts"])
             props.pop("cuts", None)
@@ -2134,6 +2144,8 @@ class VideoCompose(BaseTool):
                 # API Remotion recommends for file paths and is cross-platform safe.
                 f"--props={props_path}",
             ]
+            if inputs.get("omit_audio"):
+                cmd.append("--muted")
             if public_dir is not None:
                 cmd.append(f"--public-dir={public_dir}")
 
@@ -2497,14 +2509,19 @@ class VideoCompose(BaseTool):
                 for i, pct in enumerate(sample_points):
                     ts = round(duration * pct, 2)
                     frame_path = frame_dir / f"review_frame_{i}.png"
+                    frame_path.unlink(missing_ok=True)
                     cmd = [
                         "ffmpeg", "-y", "-ss", str(ts),
                         "-i", str(output_path),
                         "-frames:v", "1", "-q:v", "2",
                         str(frame_path),
                     ]
-                    subprocess.run(cmd, capture_output=True, timeout=15)
-                    if frame_path.exists():
+                    sample = subprocess.run(cmd, capture_output=True, timeout=15)
+                    if sample.returncode != 0:
+                        visual_spotcheck["issues"].append(
+                            f"Frame extraction failed at {ts:.2f}s (exit {sample.returncode})"
+                        )
+                    if sample.returncode == 0 and frame_path.is_file() and frame_path.stat().st_size > 0:
                         frame_paths.append(str(frame_path))
 
                         # Check for black frames (file size heuristic:
@@ -2563,7 +2580,16 @@ class VideoCompose(BaseTool):
                         except (ValueError, IndexError):
                             pass
 
+                if proc.returncode != 0:
+                    audio_spotcheck["issues"].append(
+                        f"Audio analysis failed with exit code {proc.returncode}"
+                    )
+                if mean_vol is None or max_vol is None:
+                    audio_spotcheck["issues"].append(
+                        "Audio analysis did not produce complete volume measurements"
+                    )
                 if mean_vol is not None:
+                    audio_spotcheck["mean_volume_db"] = mean_vol
                     if mean_vol < -60:
                         audio_spotcheck["unexpected_silence"] = True
                         audio_spotcheck["issues"].append(
@@ -2576,6 +2602,8 @@ class VideoCompose(BaseTool):
                     if mean_vol > -50:
                         audio_spotcheck["music_present"] = True
 
+                if max_vol is not None:
+                    audio_spotcheck["max_volume_db"] = max_vol
                 if max_vol is not None and max_vol > -0.5:
                     audio_spotcheck["clipping_detected"] = True
                     audio_spotcheck["issues"].append(
@@ -2706,6 +2734,10 @@ class VideoCompose(BaseTool):
                         sub_data = json.loads(proc.stdout)
                         sub_streams = sub_data.get("streams", [])
                         subtitle_check["subtitles_present"] = len(sub_streams) > 0
+                    else:
+                        subtitle_check["issues"].append(
+                            f"Subtitle probe failed with exit code {proc.returncode}"
+                        )
 
                     # If subtitles were expected but not found as a stream,
                     # they may be burned in (which is fine — not a failure)
@@ -2745,6 +2777,7 @@ class VideoCompose(BaseTool):
                 "silent downgrade", "delivery promise violation",
                 "effectively silent", "ffprobe failed", "suspiciously short",
                 "tts punctuation leak",  # reading literal punctuation aloud
+                "render_runtime changed between proposal",  # unapproved renderer contract change
             ])
         ]
 
@@ -2758,8 +2791,22 @@ class VideoCompose(BaseTool):
             status = "pass"
             recommended_action = "present_to_user"
 
+        # A successful compose requires machine-verifiable media and all
+        # automated review stages to have completed. Manual approval remains
+        # separate; this gate only prevents incomplete checks from passing.
         if not technical_probe.get("valid_container"):
             status = "fail"
+            recommended_action = "re_render"
+        if (visual_spotcheck.get("frames_sampled", 0) < 4
+                or any("Frame extraction failed" in issue or "Frame sampling error" in issue
+                       for issue in visual_spotcheck.get("issues", []))
+                or any(issue.startswith("Audio analysis")
+                       for issue in audio_spotcheck.get("issues", []))
+                or (subtitle_check.get("subtitles_expected") and subtitle_check.get("issues"))
+                or (technical_probe.get("has_audio")
+                    and (audio_spotcheck.get("mean_volume_db") is None
+                         or audio_spotcheck.get("max_volume_db") is None))):
+            status = "revise" if technical_probe.get("valid_container") else "fail"
             recommended_action = "re_render"
 
         final_review = {
@@ -2810,7 +2857,7 @@ class VideoCompose(BaseTool):
         style = inputs.get("subtitle_style", {})
         ass_style = self._build_subtitle_style(style)
         sub_escaped = str(subtitle_path.resolve()).replace("\\", "/").replace(":", "\\:")
-        codec = inputs.get("codec", "libx264")
+        codec = inputs.get("codec", "libopenh264" if os.name == "nt" else "libx264")
         crf = inputs.get("crf", 23)
 
         cmd = [
@@ -2838,7 +2885,7 @@ class VideoCompose(BaseTool):
         input_path = Path(inputs["input_path"])
         overlays = inputs.get("overlays", [])
         output_path = Path(inputs.get("output_path", str(input_path.with_stem(f"{input_path.stem}_overlay"))))
-        codec = inputs.get("codec", "libx264")
+        codec = inputs.get("codec", "libopenh264" if os.name == "nt" else "libx264")
         crf = inputs.get("crf", 23)
 
         if not input_path.exists():
@@ -2907,7 +2954,7 @@ class VideoCompose(BaseTool):
         """Re-encode video with a specific profile/codec settings."""
         input_path = Path(inputs["input_path"])
         output_path = Path(inputs.get("output_path", str(input_path.with_stem(f"{input_path.stem}_encoded"))))
-        codec = inputs.get("codec", "libx264")
+        codec = inputs.get("codec", "libopenh264" if os.name == "nt" else "libx264")
         crf = inputs.get("crf", 23)
         preset = inputs.get("preset", "medium")
         profile_name = inputs.get("profile")

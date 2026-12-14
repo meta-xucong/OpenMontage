@@ -1,0 +1,5 @@
+# Script Director — Offline Cinematic
+
+Read the [upstream cinematic script director](../cinematic/script-director.md) for beat mapping, dialogue and titles, timing, and the approval gate. Replace its web verification step with checks against the user's brief, approved local materials, and timestamped observations in `research_brief`. Treat unsupported factual or visual details as unknown. Ask for local evidence when those details are essential. Keep fictional imagery and creative interpretation clearly identified in the script.
+
+Use supplied local transcripts and listen to the source files when needed. Use only the supplied local transcripts; record the limitation if no transcript is available. Review the schema-valid `script`, checkpoint `awaiting_human`, and pause until the user approves this stage.

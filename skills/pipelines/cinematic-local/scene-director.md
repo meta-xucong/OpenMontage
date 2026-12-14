@@ -1,0 +1,5 @@
+# Scene Director — Offline Cinematic
+
+Follow the [upstream cinematic scene director](../cinematic/scene-director.md) for cinematic framing, hero frames, transition vocabulary, overlay notation, and schema-quality review. Plan from the approved script, local research, and available media. Do not request web-sourced reference images or pretend a generated scene is a real location/person.
+
+Each beat includes subject, subject motion, scene/time, spatial framing, and camera; mark deliberate N/A values explicitly. Specify hero opening, reveal, and landing frames. Mark whether a beat needs a real moving source or H3 clip. A Qwen-Image still is a design frame or supporting visual and cannot fulfil a motion-required beat. Use paths beneath the project's `assets/` directory, validate the `scene_plan`, checkpoint `awaiting_human`, and stop for approval.
