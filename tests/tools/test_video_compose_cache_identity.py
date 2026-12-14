@@ -50,7 +50,16 @@ def test_every_rendering_input_changes_the_cache_key(field):
     assert tool.cache_key(base) != tool.cache_key({**base, field: "changed"})
 
 
-@pytest.mark.skipif(not _has_subtitles_filter(), reason="ffmpeg without libass")
+def _crf_encoder() -> str | None:
+    """Pick an installed MP4 encoder that honors -crf (unlike OpenH264)."""
+    if not shutil.which("ffmpeg"):
+        return None
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
+                         capture_output=True, text=True, check=True, timeout=10).stdout
+    encoders = set(re.findall(r"^\s*V\S{5}\s+(\S+)", out, re.MULTILINE))
+    return next((codec for codec in ("libx264", "libvpx-vp9") if codec in encoders), None)
+
+
 @pytest.mark.parametrize(
     "operation,first,second",
     [
@@ -61,11 +70,21 @@ def test_every_rendering_input_changes_the_cache_key(field):
 def test_changed_input_is_rendered_not_restored(
     tmp_path, monkeypatch, operation, first, second
 ):
+    if operation == "burn_subtitles":
+        if not _has_subtitles_filter():
+            pytest.skip("FFmpeg subtitles filter (libass) unavailable")
+        codec = "mpeg4"
+    else:
+        codec = _crf_encoder()
+        if codec is None:
+            pytest.skip("Neither libx264 nor libvpx-vp9 is available for CRF encoding")
+
+    # The source fixture only needs to be a decodable MP4, not H.264.
     src = tmp_path / "in.mp4"
     subprocess.run(
         ["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
          "-i", "testsrc=duration=1:size=160x120:rate=12",
-         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)],
+         "-c:v", "mpeg4", "-pix_fmt", "yuv420p", str(src)],
         check=True, timeout=30,
     )
     for name, text in [("a.srt", "FIRST"), ("b.srt", "SECOND")]:
@@ -80,7 +99,7 @@ def test_changed_input_is_rendered_not_restored(
     tool = VideoCompose()
     try:
         results = [
-            tool.execute({"operation": operation, "input_path": str(src),
+            tool.execute({"operation": operation, "input_path": str(src), "codec": codec,
                           "output_path": str(tmp_path / out), **resolve(extra)})
             for out, extra in [("first.mp4", first), ("second.mp4", second)]
         ]

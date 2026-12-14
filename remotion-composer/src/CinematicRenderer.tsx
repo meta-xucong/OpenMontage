@@ -13,14 +13,10 @@ import {
 } from "remotion";
 
 import { CinematicRendererProps, CinematicTone, CinematicVideoScene } from "./cinematic/types";
-import {
-  resolveSceneDurationFrames,
-  resolveTrimAfterFrames,
-} from "./cinematic/trim-after.js";
 import { CaptionOverlay } from "./components/CaptionOverlay";
 import { resolveAsset } from "./lib/resolveAsset";
 
-const FPS = 30;
+const DEFAULT_FPS = 30;
 
 const { fontFamily } = loadSpaceGrotesk(["400", "500", "700"]);
 
@@ -41,9 +37,10 @@ const toneGradient = (tone: CinematicTone) => {
 const SceneVideo: React.FC<{ scene: CinematicVideoScene }> = ({ scene }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const durationInFrames = resolveSceneDurationFrames(scene, fps);
-  const fadeInFrames = scene.fadeInFrames ?? 10;
-  const fadeOutFrames = scene.fadeOutFrames ?? 10;
+  const durationInFrames = Math.max(1, Math.round(scene.durationSeconds * fps));
+  const preserveSourceLook = scene.preserveSourceLook ?? false;
+  const fadeInFrames = scene.fadeInFrames ?? (preserveSourceLook ? 0 : 10);
+  const fadeOutFrames = scene.fadeOutFrames ?? (preserveSourceLook ? 0 : 10);
   const fadeOutStart = Math.max(0, durationInFrames - fadeOutFrames);
   const fadeInOpacity =
     fadeInFrames === 0
@@ -61,21 +58,25 @@ const SceneVideo: React.FC<{ scene: CinematicVideoScene }> = ({ scene }) => {
         });
   const opacity = Math.min(fadeInOpacity, fadeOutOpacity);
 
-  const scale = interpolate(frame, [0, durationInFrames], [1.015, 1], {
-    extrapolateLeft: "clamp",
-    extrapolateRight: "clamp",
-  });
+  const scale = preserveSourceLook
+    ? 1
+    : interpolate(frame, [0, durationInFrames], [1.015, 1], {
+        extrapolateLeft: "clamp",
+        extrapolateRight: "clamp",
+      });
 
   const trimBefore =
     scene.trimBeforeSeconds !== undefined
       ? Math.round(scene.trimBeforeSeconds * fps)
       : undefined;
-  // Scaled so Remotion's rate-blind internal trim bound expires exactly
-  // when playback reaches the caller's trimAfterSeconds (see helper).
-  const trimAfter = resolveTrimAfterFrames(scene, fps);
+  const trimAfter =
+    scene.trimAfterSeconds !== undefined
+      ? Math.round(scene.trimAfterSeconds * fps)
+      : undefined;
+
 
   return (
-    <AbsoluteFill style={{ backgroundColor: "#020407", opacity }}>
+    <AbsoluteFill style={{ backgroundColor: preserveSourceLook ? "#000000" : "#020407", opacity }}>
       <OffthreadVideo
         muted
         src={resolveAsset(scene.src)}
@@ -85,31 +86,36 @@ const SceneVideo: React.FC<{ scene: CinematicVideoScene }> = ({ scene }) => {
         style={{
           width: "100%",
           height: "100%",
-          objectFit: "cover",
+          objectFit: preserveSourceLook ? "contain" : "cover",
           transform: `scale(${scale})`,
-          filter:
-            scene.filter ?? "contrast(1.06) saturate(0.88) brightness(0.92)",
+          filter: preserveSourceLook
+            ? (scene.filter ?? "none")
+            : (scene.filter ?? "contrast(1.06) saturate(0.88) brightness(0.92)"),
         }}
       />
-      <AbsoluteFill
-        style={{
-          background: toneGradient(scene.tone ?? "cold"),
-          mixBlendMode: "multiply",
-        }}
-      />
-      <AbsoluteFill
-        style={{
-          background:
-            "radial-gradient(circle at center, transparent 52%, rgba(0,0,0,0.52) 100%)",
-        }}
-      />
-      <AbsoluteFill
-        style={{
-          background:
-            "linear-gradient(180deg, rgba(255,255,255,0.02) 0%, transparent 8%, transparent 92%, rgba(255,255,255,0.02) 100%)",
-          opacity: 0.6,
-        }}
-      />
+      {!preserveSourceLook ? (
+        <>
+          <AbsoluteFill
+            style={{
+              background: toneGradient(scene.tone ?? "cold"),
+              mixBlendMode: "multiply",
+            }}
+          />
+          <AbsoluteFill
+            style={{
+              background:
+                "radial-gradient(circle at center, transparent 52%, rgba(0,0,0,0.52) 100%)",
+            }}
+          />
+          <AbsoluteFill
+            style={{
+              background:
+                "linear-gradient(180deg, rgba(255,255,255,0.02) 0%, transparent 8%, transparent 92%, rgba(255,255,255,0.02) 100%)",
+              opacity: 0.6,
+            }}
+          />
+        </>
+      ) : null}
     </AbsoluteFill>
   );
 };
@@ -448,12 +454,15 @@ export const calculateCinematicMetadata: CalculateMetadataFunction<CinematicRend
         : Math.max(
             ...props.scenes.map((scene) => scene.startSeconds + scene.durationSeconds),
           );
+    const onlyScene = props.scenes.length === 1 ? props.scenes[0] : undefined;
+    const fps = props.composeTarget?.fps ??
+      (onlyScene?.kind === "video" ? onlyScene.fps : undefined) ?? DEFAULT_FPS;
 
     return {
-      durationInFrames: Math.max(1, Math.ceil(totalSeconds * FPS)),
-      fps: FPS,
-      width: 1920,
-      height: 1080,
+      durationInFrames: Math.max(1, Math.round(totalSeconds * fps)),
+      fps,
+      width: props.composeTarget?.width ?? 1920,
+      height: props.composeTarget?.height ?? 1080,
     };
   };
 
@@ -467,6 +476,7 @@ export const CinematicRenderer: React.FC<CinematicRendererProps> = ({
   captions,
   captionProps,
 }) => {
+  const { fps } = useVideoConfig();
   return (
     <AbsoluteFill style={{ backgroundColor: "#000000" }}>
       {/* Layer 1: Narration audio */}
@@ -495,12 +505,8 @@ export const CinematicRenderer: React.FC<CinematicRendererProps> = ({
       {scenes.map((scene) => (
         <Sequence
           key={scene.id}
-          from={Math.round(scene.startSeconds * FPS)}
-          durationInFrames={
-            scene.kind === "video"
-              ? resolveSceneDurationFrames(scene, FPS)
-              : Math.round(scene.durationSeconds * FPS)
-          }
+          from={Math.round(scene.startSeconds * fps)}
+          durationInFrames={Math.max(1, Math.round((scene.startSeconds + scene.durationSeconds) * fps) - Math.round(scene.startSeconds * fps))}
         >
           {scene.kind === "video" ? (
             <SceneVideo scene={scene} />

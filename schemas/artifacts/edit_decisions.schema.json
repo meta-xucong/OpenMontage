@@ -57,6 +57,15 @@
             "minimum": 0,
             "description": "Duration of transition in seconds"
           },
+          "preserve_source_look": {
+            "type": "boolean",
+            "description": "Preserve source video appearance in CinematicRenderer without its default grade, vignette, or zoom"
+          },
+          "source_fps": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Original source frame rate used for accurate frame trimming"
+          },
           "backgroundColor": {
             "type": "string",
             "description": "Backing color used behind this cut by composition runtimes"

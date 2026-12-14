@@ -232,8 +232,8 @@
         },
         "additionalProperties": false
       },
-      "minItems": 5,
-      "description": "All sources used — at least 5. Full bibliography."
+      "minItems": 1,
+      "description": "All actually consulted sources. Fictional briefs may use one project-local intake; never fabricate external sources to satisfy a count."
     },
     "research_summary": {
       "type": "string",

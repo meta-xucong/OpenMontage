@@ -1,0 +1,5 @@
+# Edit Director — Offline Cinematic
+
+Follow the [upstream cinematic edit director](../cinematic/edit-director.md) for emotional pacing, cut restraint, and audio turns. Use only existing project assets and the approved script, scene plan, and proposal. No remote retrieval or new generation in this stage. Match every cut to an asset manifest entry or a verified local path. Maintain actual moving footage for each motion-required beat; still-image camera effects are not equivalent.
+
+Carry `proposal_packet.production_plan.render_runtime` and renderer family through unchanged; include proposal data in the compose inputs for runtime-swap detection. Do not select a replacement engine if the approved path is unavailable. Define local audio sources or explicit silence and target duration. Validate `edit_decisions` against its schema, and checkpoint the manifest's non-gated edit stage.

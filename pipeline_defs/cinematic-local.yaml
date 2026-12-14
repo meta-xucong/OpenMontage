@@ -1,0 +1,198 @@
+name: cinematic-local
+version: "1.0"
+description: >
+  Offline-first cinematic production using local source media, local Qwen-Image 2.1
+  and MiniMax H3 generation, and local composition. No web research, cloud providers,
+  remote stock, or cloud fallback is permitted.
+category: cinematic
+stability: beta
+default_checkpoint_policy: guided
+
+reference_input:
+  supported: true
+  analysis_depth: deep
+  analysis_tools:
+    - scene_detect
+    - frame_sampler
+
+orchestration:
+  mode: executive-producer
+  skill: pipelines/cinematic-local/executive-producer
+  budget_default_usd: 0
+  max_revisions_per_stage: 3
+  max_send_backs: 3
+  max_wall_time_minutes: 240
+
+extensions:
+  custom_scripts: false
+  custom_playbooks: true
+  custom_skills: false
+  custom_tools: false
+
+required_skills:
+  - pipelines/cinematic-local/executive-producer
+  - pipelines/cinematic-local/research-director
+  - pipelines/cinematic-local/proposal-director
+  - pipelines/cinematic-local/script-director
+  - pipelines/cinematic-local/scene-director
+  - pipelines/cinematic-local/asset-director
+  - pipelines/cinematic-local/edit-director
+  - pipelines/cinematic-local/compose-director
+  - pipelines/cinematic-local/publish-director
+  - meta/reviewer
+  - meta/checkpoint-protocol
+  - meta/animation-runtime-selector
+
+compatible_playbooks:
+  recommended:
+    - clean-professional
+    - premium-minimalist
+  also_works:
+    - flat-motion-graphics
+  custom_allowed: true
+
+metadata:
+  network_policy: offline_only
+  local_image_tool: local_qwen_image
+  local_video_tool: local_minimax_h3
+  generation_scheduler_required: true
+
+stages:
+  - name: research
+    skill: pipelines/cinematic-local/research-director
+    produces: [research_brief]
+    tools_available: [scene_detect, frame_sampler]
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Findings derive only from supplied media and explicitly attributed local knowledge
+      - Unknown facts and absent references are stated, never fabricated
+      - At least three genuinely different cinematic directions are identified
+      - No web search, URL fetch, remote download, or cloud service is used
+    success_criteria:
+      - Schema-valid research_brief with provenance and evidence limitations recorded
+      - Source media analysis is reproducible and paths resolve locally
+
+  - name: proposal
+    skill: pipelines/cinematic-local/proposal-director
+    required_artifacts_in: [research_brief]
+    optional_artifacts_in: [source_media_review]
+    produces: [proposal_packet, decision_log]
+    tools_available: [video_compose]
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Source mode, emotional arc, and delivery promise are explicit
+      - Local image/video provider routing and local render runtime are named
+      - Real motion capability is verified before promising motion-led delivery
+      - Music is user-provided/local-library or explicitly omitted
+      - Cost is local $0 with compute/time tradeoffs stated
+      - No provider or runtime invokes remote fetching or a cloud fallback
+    success_criteria:
+      - Schema-valid proposal_packet and decision_log
+      - At least three differentiated options calibrated to local capabilities
+      - Proposal approval and runtime choice remain pending until user approval
+      - No generation starts before proposal approval
+
+  - name: script
+    skill: pipelines/cinematic-local/script-director
+    required_artifacts_in: [proposal_packet]
+    produces: [script]
+    optional_tools: [scene_detect]
+    tools_available: [scene_detect]
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Beat map escalates cleanly and respects approved source truth
+      - No unsourced factual claims are introduced
+      - Dialogue or title-card usage is sparse and purposeful
+    success_criteria:
+      - Schema-valid script artifact
+      - Script sections map to identifiable cinematic beats
+
+  - name: scene_plan
+    skill: pipelines/cinematic-local/scene-director
+    required_artifacts_in: [script]
+    optional_artifacts_in: [proposal_packet]
+    produces: [scene_plan]
+    optional_tools: [frame_sampler, scene_detect]
+    tools_available: [frame_sampler, scene_detect]
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Hero frames and reveal moments are fully specified
+      - Source-led scenes remain primary when source media exists
+      - Motion-required shots identify actual video assets, not still substitutes
+    success_criteria:
+      - Schema-valid scene_plan artifact
+      - Every beat has a scene treatment and planned asset path
+
+  - name: assets
+    skill: pipelines/cinematic-local/asset-director
+    required_artifacts_in: [scene_plan]
+    optional_artifacts_in: [script, brief]
+    produces: [asset_manifest]
+    optional_tools: [subtitle_gen, audio_enhance, local_qwen_image, local_minimax_h3]
+    tools_available: [subtitle_gen, audio_enhance, local_qwen_image, local_minimax_h3]
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Asset provenance, local path, model, prompts, and generation settings are recorded
+      - Source selects and generated support assets are clearly distinguished
+      - Motion-required beats contain actual H3 video clips or supplied video
+      - GPU work uses the installed scheduler; status uncertainty fails closed
+      - No online stock, web fetch, selector routing, or cloud provider is used
+    success_criteria:
+      - Schema-valid asset_manifest artifact
+      - All referenced asset files exist on disk
+
+  - name: edit
+    skill: pipelines/cinematic-local/edit-director
+    required_artifacts_in: [scene_plan, asset_manifest]
+    optional_artifacts_in: [script]
+    produces: [edit_decisions]
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Emotional pacing is preserved using available local assets
+      - Motion-required delivery retains real moving footage
+      - Audio plan uses local files or silence by explicit choice
+    success_criteria:
+      - Schema-valid edit_decisions artifact
+      - Edit decisions cover the full planned runtime
+
+  - name: compose
+    skill: pipelines/cinematic-local/compose-director
+    required_artifacts_in: [edit_decisions, asset_manifest]
+    optional_artifacts_in: [scene_plan]
+    produces: [render_report, final_review]
+    required_tools: [video_compose]
+    optional_tools: [audio_mixer, video_stitch, video_trimmer, color_grade, audio_enhance]
+    tools_available: [video_compose, audio_mixer, video_stitch, video_trimmer, color_grade, audio_enhance]
+    checkpoint_required: true
+    human_approval_default: false
+    review_focus:
+      - Output uses approved local render route with no runtime substitution
+      - Rendered output preserves actual motion where promised
+      - Audio dynamics and grade are intentional and locally processed
+      - Output exists and passes local ffprobe validation
+    success_criteria:
+      - Schema-valid render_report and final_review artifacts
+      - Output file exists and passes ffprobe validation
+
+  - name: publish
+    skill: pipelines/cinematic-local/publish-director
+    required_artifacts_in: [render_report, final_review]
+    optional_artifacts_in: [proposal_packet, script]
+    produces: [publish_log]
+    tools_available: []
+    checkpoint_required: true
+    human_approval_default: true
+    review_focus:
+      - Hero export and derivatives are locally present and clearly labeled
+      - Metadata matches tone and distribution intent
+      - Package contains no remote asset dependencies
+    success_criteria:
+      - Schema-valid publish_log artifact
+      - Export package contains video and metadata outputs

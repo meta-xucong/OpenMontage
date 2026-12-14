@@ -280,6 +280,22 @@ class TestProduction(unittest.TestCase):
         self.assertEqual(result['state'], 'queued')
         self.assertTrue(p.job_path(project, result['job']).is_file())
 
+    def test_submit_persists_launcher_pid_and_returns_same_job_without_respawn(self):
+        self.spawn.return_value.pid = 12345
+        first = self.image()
+        self.assertEqual(first['launcher_pid'], 12345)
+        self.assertEqual(p.read(p.job_path(self.project, first['job'])), first)
+        self.assertEqual(self.image(), first)
+        self.spawn.assert_called_once()
+
+    def test_spawned_worker_receives_absolute_projects_root(self):
+        job_path = self.project / 'local-jobs' / 'job-id' / 'job.json'
+        job_path.parent.mkdir(parents=True)
+        p._spawn_worker('smoke', 'job-id', job_path)
+        environment = self.spawn.call_args.kwargs['env']
+        self.assertEqual(environment['OPENMONTAGE_PROJECTS_DIR'], str(p.PROJECTS.resolve()))
+        self.assertTrue(Path(environment['OPENMONTAGE_PROJECTS_DIR']).is_absolute())
+
     def test_local_projects_root_is_absolute_across_worker_cwd(self):
         from lib import paths
         from local_gpu_runtime import production

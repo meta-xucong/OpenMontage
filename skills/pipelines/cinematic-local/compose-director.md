@@ -1,0 +1,7 @@
+# Compose Director — Offline Cinematic
+
+Use the [upstream cinematic compose director](../cinematic/compose-director.md) for runtime routing, frame treatment, mixing, and final review. Run only the tools declared in the local manifest. Invoke `video_compose` with the approved `edit_decisions.render_runtime`, the proposal packet, local asset inputs, and an explicit destination under `projects/<id>/renders/`. Keep `asset_manifest` paths project-relative on disk. For the `video_compose` call, pass an in-memory copy with each asset path resolved under the project, since the renderer resolves paths against its working directory. On this machine follow the tested renderer setup in `local_gpu_runtime/README.md`.
+
+Confirm the approved engine, browser, dependencies, fonts, and media are available offline. FFmpeg is suitable for simple cuts from local video. Remotion requires its installed composer and browser. HyperFrames requires an installed CLI and an approved authored workspace with local scripts, assets, and fonts. Its stock scaffold loads GSAP from a CDN and is ineligible. Prevent npm/browser downloads and confirm authored compositions have no remote imports. If the approved path fails, report the blocker and log any user-approved change before rerendering.
+
+Play back the output, verify that its intentional motion and audio match the proposal, inspect the opening, reveal, and landing, and validate with local `ffprobe`. Persist the schema-valid `render_report` and `final_review` before completing the compose checkpoint.

@@ -5,6 +5,7 @@ export interface CinematicBaseScene {
   id: string;
   startSeconds: number;
   durationSeconds: number;
+  fps?: number;
 }
 
 export interface CinematicVideoScene extends CinematicBaseScene {
@@ -15,6 +16,7 @@ export interface CinematicVideoScene extends CinematicBaseScene {
   trimAfterSeconds?: number;
   playbackRate?: number;
   filter?: string;
+  preserveSourceLook?: boolean;
   fadeInFrames?: number;
   fadeOutFrames?: number;
 }
@@ -59,6 +61,7 @@ export interface CinematicCaptionConfig {
 export interface CinematicRendererProps {
   [key: string]: unknown;
   scenes: CinematicScene[];
+  composeTarget?: { width: number; height: number; fps?: number };
   titleFontSize?: number;
   titleWidth?: number;
   signalLineCount?: number;

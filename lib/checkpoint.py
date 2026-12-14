@@ -57,7 +57,7 @@ def get_pipeline_stages(pipeline_type: str | None) -> list[str]:
     Previous versions used a set intersection here, which produced
     nondeterministic ordering. The fallback now uses a stable list.
     """
-    if pipeline_type is None:
+    if pipeline_type is None or pipeline_type == "unknown":
         # Deterministic canonical fallback — sorted to ensure stable ordering
         import logging
         logging.getLogger(__name__).warning(
@@ -70,9 +70,10 @@ def get_pipeline_stages(pipeline_type: str | None) -> list[str]:
         from lib.pipeline_loader import load_pipeline_readonly, get_stage_order
         manifest = load_pipeline_readonly(pipeline_type)
         return get_stage_order(manifest)
-    except (FileNotFoundError, Exception):
-        # Graceful fallback: return all known stages in canonical order
-        return list(STAGES)
+    except Exception as exc:
+        message = (f"Unknown pipeline_type {pipeline_type!r}" if isinstance(exc, FileNotFoundError)
+                   else f"Cannot load pipeline manifest {pipeline_type!r}; refusing to guess stage order")
+        raise CheckpointValidationError(f"{message}: {exc}") from exc
 
 CHECKPOINT_SCHEMA_PATH = (
     Path(__file__).resolve().parent.parent
@@ -125,6 +126,8 @@ def _validate_artifacts_for_stage(
     stage: str,
     status: str,
     artifacts: dict[str, Any],
+    *, pipeline_type: str | None = None,
+    project_dir: Path | None = None,
 ) -> None:
     # Valid stages come from the pipeline manifest (get_pipeline_stages), which
     # can declare stages beyond the 9 canonical ones (e.g. character-animation's
@@ -155,6 +158,41 @@ def _validate_artifacts_for_stage(
                 "A completed proposal checkpoint must include a proposal_packet "
                 "with approval.status 'approved' or 'approved_with_changes'"
             )
+
+    if pipeline_type == "cinematic-local" and stage == "compose" and status == "completed":
+        final_review = artifacts.get("final_review")
+        if not isinstance(final_review, dict):
+            raise CheckpointValidationError("A completed compose checkpoint must include final_review")
+        if final_review.get("status") != "pass":
+            raise CheckpointValidationError("A completed compose checkpoint requires final_review.status='pass'")
+        report = artifacts.get("render_report")
+        reviewed_output = final_review.get("output_path")
+        outputs = report.get("outputs") if isinstance(report, dict) else None
+        if not (isinstance(reviewed_output, str) and reviewed_output.strip()
+                and isinstance(outputs, list) and any(
+                    isinstance(item, dict) and item.get("path") == reviewed_output
+                    for item in outputs
+                )):
+            raise CheckpointValidationError("final_review.output_path must match a render_report output")
+        if project_dir is not None:
+            try:
+                root = Path(project_dir).resolve(strict=True)
+                if (root / "project.json").is_file():
+                    pass
+                elif (root.parent / "project.json").is_file():
+                    root = root.parent
+                else:
+                    raise ValueError("Cannot locate project root")
+                renders = (root / "renders").resolve(strict=True)
+                output = Path(reviewed_output)
+                candidate = output.resolve(strict=True) if output.is_absolute() else (root / output).resolve(strict=True)
+                candidate.relative_to(renders)
+                if not candidate.is_file() or candidate.stat().st_size <= 0:
+                    raise ValueError("render is not a non-empty file")
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise CheckpointValidationError(
+                    "Completed cinematic-local compose requires a non-empty reviewed output under the project renders directory"
+                ) from exc
 
     for artifact_name, artifact_data in artifacts.items():
         if artifact_name not in ARTIFACT_NAMES:
@@ -197,7 +235,7 @@ def validate_checkpoint(checkpoint: dict[str, Any]) -> None:
     if not isinstance(artifacts, dict):
         raise CheckpointValidationError("Checkpoint artifacts must be a dictionary")
 
-    _validate_artifacts_for_stage(stage, status, artifacts)
+    _validate_artifacts_for_stage(stage, status, artifacts, pipeline_type=checkpoint.get("pipeline_type"), project_dir=None)
 
     try:
         jsonschema.validate(instance=checkpoint, schema=_load_checkpoint_schema())
@@ -521,6 +559,9 @@ def write_checkpoint(
         status,
     )
 
+    _validate_artifacts_for_stage(stage, status, artifacts,
+                                  pipeline_type=pipeline_type, project_dir=pipeline_dir / project_id)
+
     checkpoint = {
         "version": "1.0",
         "project_id": project_id,
@@ -622,6 +663,17 @@ def get_latest_checkpoint(
     return checkpoint
 
 
+def _project_pipeline_type(pipeline_dir: Path, project_id: str) -> str | None:
+    """Read a project's declared pipeline so resume never guesses another stage order."""
+    marker = Path(pipeline_dir) / project_id / PROJECT_MARKER_FILENAME
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return None
+    value = data.get("pipeline_type") if isinstance(data, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
 def get_completed_stages(
     pipeline_dir: Path, project_id: str, pipeline_type: str | None = None
 ) -> list[str]:
@@ -631,6 +683,7 @@ def get_completed_stages(
     pipeline's manifest and requires their recorded pipeline_type to match —
     preventing false positives from a previous pipeline's shared stages.
     """
+    pipeline_type = pipeline_type or _project_pipeline_type(pipeline_dir, project_id)
     stages_to_check = get_pipeline_stages(pipeline_type)
     completed = []
     for stage in stages_to_check:
@@ -652,6 +705,7 @@ def get_next_stage(
     Uses pipeline-specific stage order so that pipelines with different
     stage sequences (e.g. cinematic vs explainer) progress correctly.
     """
+    pipeline_type = pipeline_type or _project_pipeline_type(pipeline_dir, project_id)
     stages = get_pipeline_stages(pipeline_type) if pipeline_type else STAGES
     completed = set(get_completed_stages(pipeline_dir, project_id, pipeline_type))
     for stage in stages:

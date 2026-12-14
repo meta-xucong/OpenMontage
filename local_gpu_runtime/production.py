@@ -217,9 +217,11 @@ def _scheduler_is_idle():
 
 def _spawn_worker(project_id, job_id, path):
     flags = (subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == 'nt' else 0
+    env = os.environ.copy()
+    env['OPENMONTAGE_PROJECTS_DIR'] = str(PROJECTS.resolve())
     with (path.parent / 'worker.log').open('ab') as log:
         return subprocess.Popen([sys.executable, '-X', 'utf8', str(ROOT / 'local_gpu_runtime/run_production.py'),
-                                 'worker', project_id, job_id], cwd=ROOT, stdin=subprocess.DEVNULL,
+                                 'worker', project_id, job_id], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=log, creationflags=flags, start_new_session=os.name != 'nt')
 
 
@@ -401,15 +403,11 @@ def submit(project_id, scene, kind, params, *, bindings=None, image_to_video=Fal
             job.update(state='launch_failed', error=str(exc))
             write(path, job)
             raise
+        # The worker must acquire the same lock before changing the queued record.
+        # Persist the launcher PID while still holding it; never re-enter the lock.
         if type(getattr(process, 'pid', None)) is int and process.pid > 0:
-            with project_lock(project, wait=True):
-                current = read(path)
-                if current.get('state') == 'queued':
-                    current['launcher_pid'] = process.pid
-                    write(path, current)
-                    job = current
-                else:
-                    job = current
+            job['launcher_pid'] = process.pid
+            write(path, job)
         return job
 
 
